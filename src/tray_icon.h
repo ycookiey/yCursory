@@ -8,8 +8,14 @@ public:
     TrayIcon();
     ~TrayIcon();
 
-    // トレイアイコンを作成
-    bool Create(HWND hwnd, HINSTANCE hInstance, UINT callbackMessage);
+    // トレイアイコンの内容を用意する。タスクバーへの登録はAddで行う
+    void Init(HWND hwnd, HINSTANCE hInstance, UINT callbackMessage);
+
+    // Initが済んでいるか
+    bool IsInitialized() const { return m_nid.hWnd != NULL; }
+
+    // タスクバーに登録する。失敗したらfalseを返し、原因はGetLastErrorで取得できる。何度呼んでもよい
+    bool Add();
 
     // トレイアイコンを削除
     void Remove();

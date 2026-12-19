@@ -42,7 +42,7 @@ void TrayIcon::LoadThemeIcon() {
     }
 }
 
-bool TrayIcon::Create(HWND hwnd, HINSTANCE hInstance, UINT callbackMessage) {
+void TrayIcon::Init(HWND hwnd, HINSTANCE hInstance, UINT callbackMessage) {
     m_hInstance = hInstance;
     m_nid.cbSize = sizeof(NOTIFYICONDATAW);
     m_nid.hWnd = hwnd;
@@ -53,7 +53,17 @@ bool TrayIcon::Create(HWND hwnd, HINSTANCE hInstance, UINT callbackMessage) {
 
     wcscpy_s(m_nid.szTip, L"IME Cursor Indicator");
 
+}
+
+bool TrayIcon::Add() {
     m_created = Shell_NotifyIconW(NIM_ADD, &m_nid);
+    if (m_created) return true;
+
+    // すでに登録されていると、NIM_ADDは失敗する(画面の拡大率の変更でもTaskbarCreatedが届く。
+    // Explorerの応答が間に合わず、失敗が返った後で登録されることもある)。変更が通れば登録済み
+    DWORD error = GetLastError();
+    m_created = Shell_NotifyIconW(NIM_MODIFY, &m_nid);
+    if (!m_created) SetLastError(error);
     return m_created;
 }
 
@@ -72,12 +82,13 @@ void TrayIcon::UpdateTooltip(const wchar_t* text) {
 }
 
 void TrayIcon::UpdateTheme() {
-    if (!m_created) return;
+    if (!IsInitialized()) return;
 
     // 新しいアイコンを表示してから、前のアイコンを破棄する
     HICON oldIcon = m_nid.hIcon;
     bool oldOwned = m_iconOwned;
     LoadThemeIcon();
-    Shell_NotifyIconW(NIM_MODIFY, &m_nid);
+    // 登録をやり直している間は、読み込みだけ行う。次の登録で新しいアイコンが表示される
+    if (m_created) Shell_NotifyIconW(NIM_MODIFY, &m_nid);
     DestroyOwnedIcon(oldIcon, oldOwned);
 }

@@ -16,12 +16,17 @@ static HWND g_hwnd = NULL;
 
 #define TIMER_TICK 1
 #define TICK_MS 16                 // IME状態とキャレット位置を確認する間隔。60fpsに当たる
+#define TIMER_TRAY 2
+#define TRAY_RETRY_MS 1000         // トレイアイコンの登録に失敗したとき、やり直す間隔
+#define TRAY_RETRY_MAX 60          // やり直す回数の上限。その後も、タスクバーが作られたら登録する
 #define GRACE_MS 1000              // キャレットが取れないまま1秒続いたら、確認を止める
 
 static bool g_active = false;
 static DWORD g_graceStart = 0;      // キャレットが取れなくなった時刻か、確認を再開した時刻
 static bool g_caretSeen = false;    // 直近の確認でキャレットが取れたか
 static bool g_textTarget = false;   // 表示が無効のとき: 再開後に入力先が見つかったか。見つかれば以後は探さない
+static UINT g_taskbarCreated = 0;   // タスクバーが作られると、Explorerが全トップレベルウィンドウに送るメッセージ
+static int g_trayRetries = 0;
 static HWINEVENTHOOK g_foregroundHook = NULL;
 static HWINEVENTHOOK g_focusHook = NULL;
 
@@ -203,7 +208,36 @@ static void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG, LON
     }
 }
 
+// トレイアイコンを登録する。サインインの直後はタスクバーの準備ができておらず、失敗することがある。
+// 失敗してもほかの機能は使えるので、起動は止めずに後でやり直す
+static void AddTrayIcon(const wchar_t* reason) {
+    if (g_trayIcon->Add()) {
+        KillTimer(g_hwnd, TIMER_TRAY);
+        LOG_INFO(L"tray icon: added (%s, retries=%d)", reason, g_trayRetries);
+        return;
+    }
+    DWORD error = GetLastError();
+    if (g_trayRetries >= TRAY_RETRY_MAX) {
+        KillTimer(g_hwnd, TIMER_TRAY);
+        LOG_ERROR(L"tray icon: failed (error=0x%08lX), waiting for the taskbar", error);
+        return;
+    }
+    if (g_trayRetries == 0) {
+        LOG_WARN(L"tray icon: failed (%s, error=0x%08lX), retrying", reason, error);
+    }
+    SetTimer(g_hwnd, TIMER_TRAY, TRAY_RETRY_MS, NULL);
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // Explorerの再起動でタスクバーが作り直されると、トレイアイコンは消えるので登録し直す
+    if (g_taskbarCreated != 0 && msg == g_taskbarCreated) {
+        if (g_trayIcon && g_trayIcon->IsInitialized()) {
+            g_trayRetries = 0;
+            AddTrayIcon(L"taskbar created");
+        }
+        return 0;
+    }
+
     switch (msg) {
     case WM_CREATE:
         // タイマーは、部品の初期化が終わってからWinMainで始める
@@ -212,6 +246,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_TIMER:
         if (wParam == TIMER_TICK && g_imeMonitor && g_cursorManager && g_caretIndicator) {
             Tick();
+        } else if (wParam == TIMER_TRAY) {
+            g_trayRetries++;
+            AddTrayIcon(L"retry");
         }
         return 0;
 
@@ -294,6 +331,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_TICK);
+        KillTimer(hwnd, TIMER_TRAY);
         PostQuitMessage(0);
         return 0;
     }
@@ -316,8 +354,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
         return 1;
     }
     
-    // 表示しないトップレベルウィンドウ。メッセージ専用ウィンドウ(HWND_MESSAGE)には、
-    // タスクバーの明暗の切り替えを知らせるWM_SETTINGCHANGEのブロードキャストが届かない
+    g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+
+    // 表示しないトップレベルウィンドウ。メッセージ専用ウィンドウ(HWND_MESSAGE)には、タスクバーの明暗の
+    // 切り替え(WM_SETTINGCHANGE)やタスクバーの作成(TaskbarCreated)を知らせるブロードキャストが届かない
     g_hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW, L"ImeCursorIndicator", L"IME Cursor Indicator",
         WS_POPUP, 0, 0, 0, 0, NULL, NULL, hInstance, NULL
@@ -350,9 +390,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
         // 警告のみで続行
     }
 
-    if (!g_trayIcon->Create(g_hwnd, hInstance, WM_TRAYICON)) {
-        MessageBoxW(NULL, L"Failed to create tray icon", L"Error", MB_ICONERROR);
-    }
+    g_trayIcon->Init(g_hwnd, hInstance, WM_TRAYICON);
+    AddTrayIcon(L"start");
 
     LoadSettings(); // 設定読み込み（キャレットインジケーターの設定も含む）
     ImeState initialState = g_imeMonitor->GetCurrentState();
